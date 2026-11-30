@@ -1,0 +1,4 @@
+app_name = demo-thermostat
+app_version = 1.0.0
+target_temp_c = 21
+display_units = celsius
