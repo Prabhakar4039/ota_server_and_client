@@ -3,6 +3,7 @@
 import pytest
 
 from ota.client.errors import VerificationError
+from ota.client.identity import Identity
 from ota.client.updater import Updater
 from ota.signing import load_private_key, load_public_key, sign_manifest
 
@@ -15,8 +16,7 @@ def updater(tmp_path, keys):
         tmp_path / "device",
         server=None,
         public_key=load_public_key(keys.public),
-        device_id="device-001",
-        channel="stable",
+        identity=Identity("device-001", "acme", "thermo-v1", "x" * 32),
         max_size=1000,
     )
 
@@ -25,10 +25,17 @@ def updater(tmp_path, keys):
 def offer(keys):
     """offer(version="0.9.0") builds a correctly signed offer with some fields changed."""
 
-    def _offer(url=f"/v1/artifacts/{SHA}", **changes):
-        manifest = {"channel": "stable", "sha256": SHA, "size": 10, "version": "1.1.0", **changes}
+    def _offer(url=f"/artifacts/{SHA}", **changes):
+        manifest = {
+            "hardware_model": "thermo-v1",
+            "sha256": SHA,
+            "size": 10,
+            "tenant": "acme",
+            "version": "1.1.0",
+            **changes,
+        }
         signature = sign_manifest(manifest, load_private_key(keys.private))
-        return {"update_available": True, "manifest": manifest, "signature": signature, "download_url": url}
+        return {"manifest": manifest, "signature": signature, "download_url": url}
 
     return _offer
 
@@ -43,7 +50,8 @@ def test_valid_offer_passes(updater, offer):
         ({"version": "0.9.0"}, "downgrade protection"),
         ({"version": "1.0.0"}, "downgrade protection"),
         ({"version": "1.1"}, "version"),
-        ({"channel": "beta"}, "channel 'beta'"),
+        ({"tenant": "globex"}, "release is for globex/thermo-v1"),
+        ({"hardware_model": "thermo-v2"}, "release is for acme/thermo-v2"),
         ({"size": 0}, "outside"),
         ({"size": 1001}, "outside"),
         ({"size": True}, "outside"),
@@ -55,8 +63,8 @@ def test_valid_offer_passes(updater, offer):
     ],
 )
 def test_signed_but_unacceptable_offers_are_refused(updater, offer, changes, message):
-    """Even with a valid signature the client still checks what it is being asked to install:
-    a replayed old release (downgrade) is correctly signed, for example."""
+    """Even with a valid signature the client checks what it is being asked to install: a
+    replayed old release (downgrade) or another model's build is correctly signed too."""
     with pytest.raises(VerificationError, match=message):
         updater.validate_offer(offer(**changes), "1.0.0")
 
@@ -70,11 +78,10 @@ def test_manifest_changed_after_signing_is_refused(updater, offer):
 
 @pytest.mark.parametrize("signature", [None, "", 5])
 def test_missing_signature_is_refused(updater, offer, signature):
-    unsigned = {**offer(), "signature": signature}
     with pytest.raises(VerificationError, match="signature is invalid"):
-        updater.validate_offer(unsigned, "1.0.0")
+        updater.validate_offer({**offer(), "signature": signature}, "1.0.0")
 
 
 def test_missing_manifest_is_refused(updater):
     with pytest.raises(VerificationError, match="manifest is missing"):
-        updater.validate_offer({"update_available": True, "manifest": "1.1.0"}, "1.0.0")
+        updater.validate_offer({"manifest": "1.1.0"}, "1.0.0")

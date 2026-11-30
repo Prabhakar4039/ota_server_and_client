@@ -1,20 +1,22 @@
-"""The downloader against a deliberately misbehaving server."""
+"""The downloader and update check against a deliberately misbehaving server."""
 
 import threading
 
 import pytest
-from flask import Flask, Response
+from flask import Flask, Response, request
 from werkzeug.serving import make_server
 
-from ota.client.api import UpdateServer
-from ota.client.errors import DownloadError, ProtocolError
+from ota.client.api import RETRY, SENT, UpdateServer
+from ota.client.errors import AuthError, DownloadError, ProtocolError
 
 BODY = b"0123456789" * 10  # 100 bytes
+TOKEN = "test-token-0123456789"
 
 
 @pytest.fixture
 def bad_server():
     app = Flask(__name__)
+    seen = {}
 
     @app.get("/endless")
     def endless():
@@ -33,14 +35,28 @@ def bad_server():
     def missing():
         return Response("gone", status=404)
 
-    @app.get("/v1/updates")
-    def not_json():
-        return Response("<html>hello</html>")
+    @app.get("/device/next")
+    def next_update():
+        seen["authorization"] = request.headers.get("Authorization")
+        mode = request.args.get("device_id")
+        if mode == "html":
+            return Response("<html>hello</html>")
+        if mode == "unauthorized":
+            return Response("{}", status=401)
+        if mode == "forbidden":
+            return Response("{}", status=403)
+        return Response(status=204)
+
+    @app.post("/device/status")
+    def status():
+        return Response("{}", status=503 if request.json.get("status") == "busy" else 201)
 
     httpd = make_server("127.0.0.1", 0, app, threaded=True)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
-    yield UpdateServer(f"http://127.0.0.1:{httpd.server_port}", retries=2, backoff=0)
+    server = UpdateServer(f"http://127.0.0.1:{httpd.server_port}", TOKEN, retries=2, backoff=0)
+    server.seen = seen
+    yield server
     httpd.shutdown()
 
 
@@ -78,6 +94,22 @@ def test_already_complete_partial_is_not_downloaded_again(bad_server, tmp_path):
     bad_server.download("/missing", dest, expected_size=len(BODY))  # would 404 if requested
 
 
+def test_update_check_sends_the_token_and_understands_204(bad_server):
+    assert bad_server.next_update("device-001", "1.0.0") is None
+    assert bad_server.seen["authorization"] == f"Bearer {TOKEN}"
+
+
 def test_non_json_update_response_is_a_protocol_error(bad_server):
     with pytest.raises(ProtocolError, match="not JSON"):
-        bad_server.check("device-001", "1.0.0", "stable")
+        bad_server.next_update("html", "1.0.0")
+
+
+@pytest.mark.parametrize(("mode", "message"), [("unauthorized", "HTTP 401"), ("forbidden", "HTTP 403")])
+def test_credential_rejections_are_auth_errors(bad_server, mode, message):
+    with pytest.raises(AuthError, match=message):
+        bad_server.next_update(mode, "1.0.0")
+
+
+def test_status_send_outcomes(bad_server):
+    assert bad_server.send_status({"status": "success"}) == SENT
+    assert bad_server.send_status({"status": "busy"}) == RETRY  # 503: try again later

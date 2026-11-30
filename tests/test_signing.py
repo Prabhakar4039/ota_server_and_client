@@ -5,23 +5,32 @@ import pytest
 from ota.signing import (
     canonical_bytes,
     generate_keypair,
+    is_signature_format,
     load_private_key,
     load_public_key,
     sign_manifest,
     verify_manifest,
 )
 
-MANIFEST = {"channel": "stable", "sha256": "a" * 64, "size": 42, "version": "1.1.0"}
+MANIFEST = {"hardware_model": "thermo-v1", "sha256": "a" * 64, "size": 42, "tenant": "acme", "version": "1.1.0"}
 
 
 def test_signature_round_trip(keys):
     signature = sign_manifest(MANIFEST, load_private_key(keys.private))
+    assert is_signature_format(signature)
     assert verify_manifest(MANIFEST, signature, load_public_key(keys.public))
 
 
 @pytest.mark.parametrize(
     "change",
-    [{"version": "9.9.9"}, {"sha256": "b" * 64}, {"size": 43}, {"channel": "beta"}, {"extra": 1}],
+    [
+        {"version": "9.9.9"},
+        {"sha256": "b" * 64},
+        {"size": 43},
+        {"tenant": "globex"},
+        {"hardware_model": "thermo-v2"},
+        {"extra": 1},
+    ],
 )
 def test_any_change_to_the_manifest_breaks_the_signature(keys, change):
     signature = sign_manifest(MANIFEST, load_private_key(keys.private))
@@ -40,6 +49,11 @@ def test_signature_from_another_key_is_rejected(tmp_path, keys):
 )
 def test_garbage_signatures_are_rejected_not_crashing(keys, signature):
     assert not verify_manifest(MANIFEST, signature, load_public_key(keys.public))
+
+
+@pytest.mark.parametrize("value", [None, 5, "", "c2hvcnQ=", "not base64 !!"])
+def test_signature_format_check(value):
+    assert not is_signature_format(value)
 
 
 def test_canonical_bytes_do_not_depend_on_key_order():
