@@ -9,6 +9,7 @@ any scenario fails.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -50,7 +51,7 @@ class Demo:
         self.port = free_port()
         self.url = f"http://127.0.0.1:{self.port}"
         self.server: subprocess.Popen | None = None
-        self.server_log = None
+        self._server_stack = contextlib.ExitStack()
         self.checks: list[Check] = []
 
     # processes ----------------------------------------------------------------------
@@ -92,28 +93,43 @@ class Demo:
         return proc
 
     def start_server(self) -> None:
-        self.server_log = open(self.work / "server.log", "a", encoding="utf-8")  # noqa: SIM115
+        log_path = self.work / "server.log"
+        server_log = self._server_stack.enter_context(log_path.open("a", encoding="utf-8"))
         self.server = subprocess.Popen(
             [PY, "-m", "ota.server", "--port", str(self.port), "--data-dir", str(self.data)],
             cwd=ROOT,
-            stdout=self.server_log,
+            stdout=server_log,
             stderr=subprocess.STDOUT,
         )
-        for _ in range(100):
-            try:
-                if requests.get(f"{self.url}/healthz", timeout=1).ok:
-                    print(f"  server running at {self.url} (data: {self.data.name}/)")
-                    return
-            except requests.ConnectionError:
-                time.sleep(0.1)
+        with requests.Session() as session:
+            session.trust_env = False
+            for _ in range(150):
+                if (code := self.server.poll()) is not None:
+                    self.stop_server()
+                    raise SystemExit(f"server exited early with code {code}; see server.log")
+                try:
+                    if session.get(f"{self.url}/healthz", timeout=2).ok:
+                        print(f"  server running at {self.url} (data: {self.data.name}/)")
+                        return
+                except requests.RequestException:
+                    time.sleep(0.1)
+        self.stop_server()
         raise SystemExit("server did not start; see server.log")
 
     def stop_server(self) -> None:
-        if self.server:
-            self.server.terminate()
-            self.server.wait(timeout=10)
+        was_running = self.server is not None
+        try:
+            if self.server and self.server.poll() is None:
+                self.server.terminate()
+                try:
+                    self.server.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    self.server.kill()
+                    self.server.wait(timeout=5)
+        finally:
             self.server = None
-            self.server_log.close()
+            self._server_stack.close()
+        if was_running:
             print("  server stopped")
 
     # helpers ------------------------------------------------------------------------
