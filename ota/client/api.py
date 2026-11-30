@@ -1,4 +1,5 @@
-"""Talking to the update server: update checks with retry, resumable downloads, reports."""
+"""Talking to the update server: authenticated update checks with retry, resumable
+downloads, and status reports."""
 
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import requests
 
 from ota import __version__
 from ota.client import faults
-from ota.client.errors import DownloadError, ProtocolError, ServerUnavailableError
+from ota.client.errors import AuthError, DownloadError, ProtocolError, ServerUnavailableError
 from ota.fileutil import CHUNK_SIZE
 
 log = logging.getLogger("ota.client")
@@ -24,6 +25,11 @@ _TRANSIENT = (
     faults.InjectedFault,
 )
 
+# What happened to a status report.
+SENT = "sent"  # the server stored it (or already had it)
+RETRY = "retry"  # keep it and send again next run
+REJECTED = "rejected"  # the server says it is malformed; sending it again cannot help
+
 
 class _Interrupted(Exception):
     """A download attempt stopped early but the partial file is fine to continue from."""
@@ -33,6 +39,7 @@ class UpdateServer:
     def __init__(
         self,
         base_url: str,
+        token: str,
         *,
         timeout: float = 10.0,
         retries: int = 3,
@@ -45,6 +52,7 @@ class UpdateServer:
         self.backoff = backoff
         self.session = session or requests.Session()
         self.session.headers["User-Agent"] = f"ota-client/{__version__}"
+        self.session.headers["Authorization"] = f"Bearer {token}"
 
     def _url(self, path: str) -> str:
         return urljoin(self.base_url + "/", path.lstrip("/"))
@@ -54,19 +62,20 @@ class UpdateServer:
         log.warning("%s; retry %d/%d in %.1fs", reason, attempt, self.retries - 1, delay)
         time.sleep(delay)
 
-    # update check -------------------------------------------------------------
+    # update check -------------------------------------------------------------------------
 
-    def check(self, device_id: str, current_version: str, channel: str) -> dict:
-        params = {"device_id": device_id, "current_version": current_version, "channel": channel}
+    def next_update(self, device_id: str, current_version: str) -> dict | None:
+        """The offer for this device, or None when there is nothing newer (HTTP 204)."""
+        params = {"device_id": device_id, "current_version": current_version}
         last_problem = ""
         for attempt in range(1, self.retries + 1):
             try:
-                resp = self.session.get(self._url("/v1/updates"), params=params, timeout=self.timeout)
+                resp = self.session.get(self._url("/device/next"), params=params, timeout=self.timeout)
             except (requests.ConnectionError, requests.Timeout) as exc:
                 last_problem = type(exc).__name__
             else:
                 if resp.status_code < 500:
-                    return self._parse_check(resp)
+                    return self._parse_next(resp)
                 last_problem = f"HTTP {resp.status_code}"
             if attempt < self.retries:
                 self._wait_before_retry(attempt, f"update check failed ({last_problem})")
@@ -75,18 +84,24 @@ class UpdateServer:
         )
 
     @staticmethod
-    def _parse_check(resp: requests.Response) -> dict:
+    def _parse_next(resp: requests.Response) -> dict | None:
+        if resp.status_code == 204:
+            return None
+        if resp.status_code == 401:
+            raise AuthError("server rejected this device's token (HTTP 401)")
+        if resp.status_code == 403:
+            raise AuthError("server says this token belongs to a different device (HTTP 403)")
         if resp.status_code != 200:
             raise ProtocolError(f"server refused the update check: HTTP {resp.status_code} {resp.text[:200]}")
         try:
             body = resp.json()
         except ValueError:
             raise ProtocolError("server response is not JSON") from None
-        if not isinstance(body, dict) or not isinstance(body.get("update_available"), bool):
-            raise ProtocolError("server response is missing 'update_available'")
+        if not isinstance(body, dict) or "manifest" not in body:
+            raise ProtocolError("server response has no manifest")
         return body
 
-    # download -----------------------------------------------------------------
+    # download -----------------------------------------------------------------------------
 
     def download(self, path: str, dest: Path, expected_size: int) -> None:
         """Download into dest, continuing from whatever part of dest already exists.
@@ -112,9 +127,7 @@ class UpdateServer:
                 last_problem = str(exc) or type(exc).__name__
             if attempt < self.retries:
                 self._wait_before_retry(attempt, f"download interrupted ({last_problem})")
-        raise DownloadError(
-            f"download incomplete after {self.retries} attempt(s): {last_problem}", resumable=True
-        )
+        raise DownloadError(f"download incomplete after {self.retries} attempt(s): {last_problem}", resumable=True)
 
     def _download_once(self, url: str, dest: Path, offset: int, expected_size: int) -> None:
         headers = {"Range": f"bytes={offset}-"} if offset else {}
@@ -144,8 +157,7 @@ class UpdateServer:
             declared = resp.headers.get("Content-Length")
             if declared is not None and declared.isdigit() and offset + int(declared) != expected_size:
                 raise DownloadError(
-                    f"server's file is {offset + int(declared)} bytes "
-                    f"but the signed release is {expected_size} bytes"
+                    f"server's file is {offset + int(declared)} bytes but the signed release is {expected_size} bytes"
                 )
 
             received = offset
@@ -162,16 +174,20 @@ class UpdateServer:
         if received < expected_size:
             raise _Interrupted(f"connection closed after {received} of {expected_size} bytes")
 
-    # reports ------------------------------------------------------------------
+    # status reports -----------------------------------------------------------------------
 
-    def report(self, payload: dict) -> bool:
-        """Best effort: a failed report is logged, never fatal."""
+    def send_status(self, report: dict) -> str:
+        """One attempt. Returns SENT, RETRY or REJECTED; never raises."""
         try:
-            resp = self.session.post(self._url("/v1/reports"), json=payload, timeout=self.timeout)
-        except (requests.ConnectionError, requests.Timeout) as exc:
-            log.warning("could not send result to server (%s)", type(exc).__name__)
-            return False
-        if resp.status_code != 201:
-            log.warning("server did not accept the result report: HTTP %d", resp.status_code)
-            return False
-        return True
+            faults.check("report-send")
+            resp = self.session.post(self._url("/device/status"), json=report, timeout=self.timeout)
+        except (requests.ConnectionError, requests.Timeout, faults.InjectedFault) as exc:
+            log.warning("could not send status report (%s)", str(exc) or type(exc).__name__)
+            return RETRY
+        if resp.status_code in (200, 201):
+            return SENT
+        if resp.status_code in (401, 403) or resp.status_code >= 500:
+            log.warning("server did not accept the status report: HTTP %d", resp.status_code)
+            return RETRY
+        log.error("server rejected a status report as invalid: HTTP %d %s", resp.status_code, resp.text[:200])
+        return REJECTED

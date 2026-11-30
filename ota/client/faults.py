@@ -3,10 +3,11 @@
 Set the OTA_FAULT environment variable to one of the points below:
 
     download-interrupt   connection drops after the first chunk of the download
-    after-backup         install fails after the backup is made, before the swap
-    after-swap           install fails right after the new file is swapped in
-    health-check         the post-install health check fails
+    health-check         the staged candidate fails its pre-activation health check
+    after-backup         activation fails after the backup is made, before the swap
+    after-swap           activation fails right after the new file is swapped in
     crash-after-swap     the process dies right after the swap (simulates power loss)
+    report-send          sending the status report fails (it is queued and retried next run)
 
 Each fault fires once per process, so a retry inside the same run can succeed. With
 OTA_FAULT unset (the normal case) every check() call does nothing.

@@ -1,4 +1,4 @@
-"""Activating an update: back up, swap, health-check, and undo when needed.
+"""Activating an update: back up, swap, verify, and undo when needed.
 
 Files in the device folder:
     app.data        the active application file (what the "device" runs)
@@ -41,17 +41,15 @@ class Installer:
         os.replace(staged, self.active)
         faults.check("after-swap")
 
-        # 3. Confirm the new version is in place before declaring success.
-        self.health_check(expected_sha256)
+        # 3. Confirm the activated file is exactly the release before declaring success. (The
+        #    candidate's health was already checked before step 1; this guards the swap itself.)
+        self.verify_active(expected_sha256)
 
-    def health_check(self, expected_sha256: str) -> None:
-        """Here: the active file must be exactly the signed artifact. On a real device this is
-        where you would start the new app and wait for it to report healthy."""
-        faults.check("health-check")
+    def verify_active(self, expected_sha256: str) -> None:
         if not self.active.is_file():
-            raise InstallError("health check failed: app.data is missing")
+            raise InstallError("post-activation check failed: app.data is missing")
         if sha256_file(self.active) != expected_sha256:
-            raise InstallError("health check failed: app.data does not match the signed release")
+            raise InstallError("post-activation check failed: app.data does not match the signed release")
 
     def rollback(self, had_previous: bool) -> None:
         if self.backup.exists():

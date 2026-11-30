@@ -19,6 +19,12 @@ class ServerUnavailableError(UpdateError):
     stage = "check"
 
 
+class AuthError(UpdateError):
+    """The server rejected this device's credential (401) or its ownership claim (403)."""
+
+    stage = "auth"
+
+
 class ProtocolError(UpdateError):
     """The server answered, but not with a response this client understands."""
 
@@ -40,11 +46,21 @@ class VerificationError(UpdateError):
     stage = "verify"
 
 
+class HealthCheckError(UpdateError):
+    """The staged candidate failed its health check, so it was never activated."""
+
+    stage = "health"
+
+
 class InstallError(UpdateError):
     stage = "install"
 
 
-class StateError(UpdateError):
-    """The device's own state file is unreadable."""
+class ConfigError(UpdateError):
+    """The device's own files (identity, public key, state) are missing or unreadable."""
 
+    stage = "config"
+
+
+class StateError(ConfigError):
     stage = "state"
