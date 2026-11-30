@@ -76,7 +76,7 @@ Check the setup worked:
 python -m pytest -q
 ```
 
-Expected last line: `240 passed` (includes three added regression tests).
+Expected last line: `237 passed`.
 
 ---
 
@@ -218,7 +218,7 @@ To start over, stop the server and delete `var/`, `device*/` and `keys/`.
 ## 4. Tests
 
 ```
-python -m pytest                 # 240 tests expected; timing depends on machine
+python -m pytest                 # 237 tests, about 50 seconds
 python -m pytest --cov           # with coverage
 ruff check .                     # lint
 ruff format --check .            # formatting
@@ -227,8 +227,8 @@ ruff format --check .            # formatting
 | File | What it covers |
 |---|---|
 | `tests/test_end_to_end.py` | Real server over HTTP, real device folders, real admin CLI: happy path, tenant/model matching for all 3 devices, rollout, revoke, server down, corrupted/truncated/oversized artifacts, forged signature, wrong and stolen tokens, broken build stopped before activation, rollback at two fault points, crash and recovery in a real subprocess, report retry (fault and real outage), download resume |
-| `tests/test_persistence.py` | Real server **process** restart checks: persisted devices/releases/reports and identical rollout membership for 2,000 numeric-style and alphabetic IDs across restart |
-| `tests/test_server_api.py` | Every endpoint: seeding, auth and ownership, release validation, update selection, artifact access, malformed-then-valid recovery, safe structured error logging, generic unexpected-error handling, and no credential/request-body leakage |
+| `tests/test_persistence.py` | A real server **process** is stopped and restarted on the same data: devices with their reported versions, releases and reports are unchanged, credentials still work, duplicates still refused |
+| `tests/test_server_api.py` | Every endpoint: seeding, 401 on every admin and device route (no token, wrong token, wrong kind of token), 403 ownership, `POST /releases` 201/400/409/422, `PATCH`, 204 no update, tenant/model selection, artifact access per tenant/model, Range, duplicate reports, request log never contains credentials |
 | `tests/test_selection.py` | Release choice: tenant × model, revoked, newest; rollout at 0 %, 25 % and 100 % over 2,000 IDs (1,000 numeric-style, 1,000 alphabetic) |
 | `tests/test_health.py` | The pre-activation health check |
 | `tests/test_offer_validation.py` | Client checks before downloading: downgrade, tenant/model, size, sha256, extra fields, URLs, signature |
@@ -326,14 +326,6 @@ Created when you run it (git-ignored): `var/` (database, artifacts and **credent
 - [docs/DEBUG_LOG.md](docs/DEBUG_LOG.md): every real failure hit while building, and its fix
 
 ---
-
-## Submission note: source-control history
-
-The project archive supplied for this review did not contain a `.git` directory, so its earlier
-commit history cannot be reconstructed or represented as verified. If the evaluator expects
-incremental Git commits (the assignment asks you to commit small changes as you work), submit
-the actual repository URL or a repository export that includes its genuine `.git` history. Do not
-create backdated or fabricated commits to imply that earlier work was committed incrementally.
 
 ## 8. Known limitations and next steps
 

@@ -27,8 +27,8 @@ Each assignment requirement, how this project meets it, and the evidence. Test n
 | Rollout percentage validation | Integer 0–100 (bools and floats rejected) on create and PATCH | `test_invalid_release_is_400`, `test_invalid_patch_is_400` |
 | Deterministic rollout | `sha256(device_id:version) mod 100 < rollout` | `test_bucket_is_deterministic_and_in_range`, `test_raising_a_rollout_only_adds_devices` |
 | Tenant/model-based selection | Release offered only if tenant **and** model match the device record | `test_tenant_and_model_must_both_match`, `test_releases_are_matched_on_tenant_and_model`, `test_devices_only_get_releases_for_their_own_tenant_and_model`; demo step 5 |
-| Malformed request handling | JSON 400 for bad fields or bodies, 404/405 JSON, 413 over 64 KB, 422 artifact problems; a valid request succeeds immediately after a malformed request | `test_invalid_release_is_400`, `test_bad_reports_are_400`, `test_server_handles_valid_request_after_malformed_request`, `test_oversized_body_is_413`, `test_unknown_route_and_wrong_method_return_json` |
-| Request and error logging without credentials | Logs method/path/status/actor and structured API error code/message; unexpected errors log a safe exception type and return a generic JSON 500. Authorization headers, request bodies and exception details are never logged | `test_credentials_never_appear_in_the_request_log`, `test_unexpected_server_error_is_logged_without_leaking_exception_details` |
+| Malformed request handling | JSON 400 for bad fields or bodies, 404/405 JSON, 413 over 64 KB, 422 artifact problems | `test_invalid_release_is_400`, `test_bad_reports_are_400`, `test_oversized_body_is_413`, `test_unknown_route_and_wrong_method_return_json` |
+| Request logging without credentials | `METHOD /path -> status [device]`; no headers or bodies | `test_credentials_never_appear_in_the_request_log` |
 
 ## B. Client
 
@@ -56,9 +56,9 @@ Each assignment requirement, how this project meets it, and the evidence. Test n
 
 | Requirement | Evidence |
 |---|---|
-| Automated, unit and real-HTTP integration tests | 237 tests were recorded in the previous run; three additional regression tests cover malformed-then-valid requests, rollout membership across a real process restart, and safe handling/logging of unexpected server errors. Run `python -m pytest -v --cov` to verify the current suite (240 expected). |
+| Automated, unit and real-HTTP integration tests | 237 tests: unit (`test_versions`, `test_signing`, `test_selection`, `test_health`, `test_offer_validation`), in-process API (`test_server_api`), real HTTP (`test_end_to_end`, `test_admin`, `test_download`), real process restart (`test_persistence`) |
 | Isolated test directories | Every test uses its own `tmp_path` (server data, keys, credentials, device folders) |
-| Rollout at 0%, 25%, 100% and stable membership after restart | `test_rollout_share_at_0_25_and_100_percent`; `test_rollout_membership_is_unchanged_after_a_real_server_restart` compares the 25% cohort for 2,000 numeric-style and alphabetic IDs across two server processes |
+| Rollout at 0%, 25%, 100% | `test_rollout_share_at_0_25_and_100_percent` (6 cases) |
 | At least 1,000 IDs including alphabetic | 2,000 ids: 1,000 numeric-style and 1,000 purely alphabetic (`aaa`…`jjj`); `test_id_population_has_1000_plus_ids_including_alphabetic_ones` |
 | Wrong tenant / model tests | `test_tenant_and_model_must_both_match`, `test_releases_are_matched_on_tenant_and_model`, `test_wrong_tenant_or_model_release_is_never_installed`, `test_devices_of_other_tenants_or_models_cannot_download_it` |
 | Credential and ownership tests | `test_admin_routes_need_the_admin_token`, `test_device_routes_need_a_device_token`, `test_device_cannot_*_as_another_device`, `test_another_devices_token_is_refused`, `test_wrong_admin_token_is_refused` |
@@ -69,13 +69,11 @@ Each assignment requirement, how this project meets it, and the evidence. Test n
 
 ## Assumptions
 
-The written assignment brief explicitly specifies the required endpoint paths and the principal
-HTTP status codes. This implementation uses those prescribed paths (`/healthz`, `/releases`,
-`/device/next` and `/device/status`) and status semantics. JSON field names are implementation
-choices only where the brief does not prescribe an exact field name. Tenant/hardware-model
-matching, the three seeded devices, per-device credentials, report retry and the additional test
-cases are implemented to satisfy the corresponding assignment requirements and review checks.
-Where the brief does not specify a status for an additional situation, standard HTTP semantics are used:
+The written assignment brief describes the goal (check, download, verify and activate an update
+safely, with failure handling, tests and documentation) but does not fix endpoint paths, field
+names or status codes. The endpoint paths, tenant/hardware-model matching, the three seeded
+devices, per-device credentials, report retry and the test requirements above follow the
+review checklist. Where neither specifies a detail, standard HTTP semantics are used:
 
 | Situation | Code |
 |---|---|

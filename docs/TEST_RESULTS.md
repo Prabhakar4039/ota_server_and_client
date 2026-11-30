@@ -1,13 +1,5 @@
 # Test results
 
-> **Verification note for the revised archive:** the 237-pass transcript below is the result
-> recorded before three regression tests were added. In the review environment, Python
-> compilation succeeds, but the runtime suite could not be rerun because Flask is not installed
-> and package installation is unavailable. Run the current suite locally with `python -m pytest -v
-> --cov`; the README's expected collection count is now 240. The three new tests are listed below;
-> their results must be confirmed by running the current suite in an environment with dependencies.
-
-
 Recorded on 1 Dec 2026, Windows 11, Python 3.13.1, from the repository root with the virtual
 environment from the README. Output below is copied verbatim; only the temporary-folder path
 is shortened to `%TEMP%` and the repository path to `<repo>`.
@@ -640,21 +632,3 @@ python -m ota.admin devices
 Not yet observed: macOS and Linux. The included GitHub Actions workflow
 (`.github/workflows/ci.yml`) runs lint, tests and the demo on Windows, macOS and Linux with
 Python 3.10 and 3.13 on the first push. All pinned dependency versions have Python 3.10 builds.
-
-## Regression tests added after the recorded run
-
-The following tests were added after the 237-test transcript above. They are included in the
-current expected collection of 240 tests, but are **not claimed as executed** in this review
-environment:
-
-- `tests/test_server_api.py::test_server_handles_valid_request_after_malformed_request` — a malformed
-  JSON release request returns 400, and a valid release request immediately afterwards returns 201.
-- `tests/test_persistence.py::test_rollout_membership_is_unchanged_after_a_real_server_restart` — records the
-  25% rollout cohort for 2,000 IDs (1,000 numeric-style and 1,000 alphabetic), restarts the actual
-  server process on the same data directory, and asserts the cohort is identical.
-- `tests/test_server_api.py::test_unexpected_server_error_is_logged_without_leaking_exception_details` —
-  verifies an unexpected exception produces a generic JSON 500 and that its sensitive exception
-  message is not returned or written to the application log.
-
-The existing request-log test was also strengthened to assert that the structured validation
-message is logged while malformed request-body text and credentials are excluded.
