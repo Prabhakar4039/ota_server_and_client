@@ -1,7 +1,8 @@
-"""File helpers shared by the server and the client."""
+"""File helpers shared by the server, the admin tool and the client."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -36,3 +37,10 @@ def write_atomic(path: Path, data: bytes) -> None:
 
 def write_json_atomic(path: Path, value: object) -> None:
     write_atomic(path, (json.dumps(value, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+
+
+def write_secret(path: Path, data: bytes) -> None:
+    """write_atomic, then make the file readable by its owner only (ignored on Windows)."""
+    write_atomic(path, data)
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o600)

@@ -20,7 +20,9 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 # Exactly these fields are signed. Anything else in a server response is not trusted.
-MANIFEST_FIELDS = ("channel", "sha256", "size", "version")
+MANIFEST_FIELDS = ("hardware_model", "sha256", "size", "tenant", "version")
+
+SIGNATURE_LENGTH = 64  # bytes, for Ed25519
 
 
 def canonical_bytes(manifest: dict) -> bytes:
@@ -69,6 +71,16 @@ def load_public_key(path: Path) -> Ed25519PublicKey:
 
 def sign_manifest(manifest: dict, private_key: Ed25519PrivateKey) -> str:
     return base64.b64encode(private_key.sign(canonical_bytes(manifest))).decode("ascii")
+
+
+def is_signature_format(signature: object) -> bool:
+    """Base64 of exactly 64 bytes. Says nothing about whether the signature is valid."""
+    if not isinstance(signature, str):
+        return False
+    try:
+        return len(base64.b64decode(signature, validate=True)) == SIGNATURE_LENGTH
+    except (binascii.Error, ValueError):
+        return False
 
 
 def verify_manifest(manifest: dict, signature: str, public_key: Ed25519PublicKey) -> bool:

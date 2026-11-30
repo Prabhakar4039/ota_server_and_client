@@ -9,9 +9,10 @@ __pycache__/
 .coverage
 htmlcov/
 
-# Runtime state created by running the system
+# Runtime state created by running the system (includes the credentials folder)
 var/
 device/
+device-*/
 *.db
 
 # Signing keys: generated per machine, never committed
