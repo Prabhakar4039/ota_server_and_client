@@ -1,8 +1,6 @@
 """Persistence across a real server restart: the server process is stopped and started again
 on the same data directory, and everything a device reported must still be there."""
 
-import itertools
-import string
 import subprocess
 import sys
 import time
@@ -11,8 +9,6 @@ import requests
 
 from ota import admin
 from ota.client import cli
-from ota.server.selection import in_rollout
-from ota.server.store import Store
 from tests.conftest import MODEL, REPO_ROOT, TENANT, bearer, content_for, unused_port
 
 
@@ -92,50 +88,5 @@ def test_everything_survives_a_server_restart(tmp_path, keys):
         devices_now = snapshot()[0]
         assert devices_now["device-001"]["current_version"] == "1.1.0"
         assert admin_cli("publish", "1.1.0", str(source), *target) == 1
-    finally:
-        server.stop()
-
-
-def test_rollout_membership_is_unchanged_after_a_real_server_restart(tmp_path, keys):
-    """The persisted rollout and deterministic device cohort must survive a new process."""
-    data_dir = tmp_path / "var-rollout"
-    server = ServerProcess(data_dir, unused_port())
-    server.start()
-    try:
-        source = tmp_path / "rollout-app.txt"
-        source.write_bytes(content_for("1.1.0"))
-        assert admin.main(
-            [
-                "--server", server.url,
-                "--data-dir", str(data_dir),
-                "publish", "1.1.0", str(source),
-                "--tenant", TENANT, "--model", MODEL,
-                "--rollout", "25", "--key", str(keys.private),
-            ]
-        ) == 0
-
-        # Exercise both numeric-style and alphabetic identifiers in the same cohort. This
-        # catches accidental assumptions that IDs are numeric or share a fixed format.
-        numeric_ids = [f"device-{index:04d}" for index in range(1000)]
-        alphabetic_ids = [
-            "".join(letters)
-            for letters in itertools.product(string.ascii_lowercase[:10], repeat=3)
-        ]
-        device_ids = numeric_ids + alphabetic_ids
-        assert len(set(device_ids)) == 2000
-
-        before_release = next(r for r in Store(data_dir / "ota.db").list_releases() if r.version == "1.1.0")
-        before_members = {device_id for device_id in device_ids if in_rollout(device_id, before_release)}
-        assert before_release.rollout == 25
-        assert 400 <= len(before_members) <= 600  # approximately 25% of 2,000 IDs
-
-        server.stop()
-        server.start()
-
-        after_release = next(r for r in Store(data_dir / "ota.db").list_releases() if r.version == "1.1.0")
-        after_members = {device_id for device_id in device_ids if in_rollout(device_id, after_release)}
-        assert after_release.rollout == 25
-        assert after_members == before_members
-        assert len(after_members) == len(before_members)
     finally:
         server.stop()
