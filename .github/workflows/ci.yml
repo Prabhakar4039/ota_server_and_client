@@ -31,11 +31,9 @@ jobs:
           ruff format --check .
       - name: Tests
         env:
-          no_proxy: "127.0.0.1,localhost"
           NO_PROXY: "127.0.0.1,localhost"
         run: python -m pytest --cov
       - name: End-to-end demo
         env:
-          no_proxy: "127.0.0.1,localhost"
           NO_PROXY: "127.0.0.1,localhost"
         run: python scripts/demo.py
