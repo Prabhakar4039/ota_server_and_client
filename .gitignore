@@ -1,0 +1,19 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Tool caches and reports
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Runtime state created by running the system
+var/
+device/
+*.db
+
+# Signing keys: generated per machine, never committed
+keys/
+*.key
