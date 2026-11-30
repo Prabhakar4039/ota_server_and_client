@@ -1,9 +1,11 @@
 """Persistence across a real server restart: the server process is stopped and started again
 on the same data directory, and everything a device reported must still be there."""
 
+import contextlib
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import requests
 
@@ -13,32 +15,54 @@ from tests.conftest import MODEL, REPO_ROOT, TENANT, bearer, content_for, unused
 
 
 class ServerProcess:
-    def __init__(self, data_dir, port):
-        self.data_dir = data_dir
+    def __init__(self, data_dir: Path, port: int) -> None:
+        self.data_dir = Path(data_dir)
         self.url = f"http://127.0.0.1:{port}"
         self.port = port
-        self.proc = None
+        self.proc: subprocess.Popen | None = None
+        self._stack = contextlib.ExitStack()
+        self.log_path = self.data_dir.parent / "server-process.log"
 
-    def start(self):
+    def start(self) -> None:
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_fh = self._stack.enter_context(self.log_path.open("a", encoding="utf-8"))
         self.proc = subprocess.Popen(
             [sys.executable, "-m", "ota.server", "--port", str(self.port), "--data-dir", str(self.data_dir)],
             cwd=REPO_ROOT,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
         )
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + 30
+        last_error = "no response"
         while time.monotonic() < deadline:
+            if (code := self.proc.poll()) is not None:
+                self.stop()
+                output = self.log_path.read_text(encoding="utf-8", errors="replace").strip()
+                raise RuntimeError(f"server exited early with code {code}:\n{output}")
             try:
-                if requests.get(f"{self.url}/healthz", timeout=1).ok:
+                resp = requests.get(f"{self.url}/healthz", timeout=1)
+                if resp.ok:
                     return
-            except requests.ConnectionError:
-                time.sleep(0.1)
-        raise RuntimeError("server did not start")
+                last_error = f"HTTP {resp.status_code}: {resp.text[:200]}"
+            except requests.RequestException as exc:
+                last_error = f"{type(exc).__name__}: {exc}"
+            time.sleep(0.1)
+        self.stop()
+        output = self.log_path.read_text(encoding="utf-8", errors="replace").strip()
+        raise RuntimeError(f"server did not start ({last_error}):\n{output}")
 
-    def stop(self):
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
-            self.proc.wait(timeout=10)
+    def stop(self) -> None:
+        try:
+            if self.proc and self.proc.poll() is None:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait(timeout=5)
+        finally:
+            self.proc = None
+            self._stack.close()
 
 
 def test_everything_survives_a_server_restart(tmp_path, keys):
