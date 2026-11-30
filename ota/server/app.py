@@ -20,6 +20,7 @@ Every error is JSON: {"error": "<code>", "message": "<what went wrong>"}.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hmac
 import logging
 import os
@@ -27,6 +28,7 @@ from pathlib import Path
 
 from flask import Flask, Response, g, jsonify, request, send_file
 from werkzeug.exceptions import HTTPException
+from werkzeug.serving import make_server
 
 from ota.fileutil import sha256_file
 from ota.server.auth import bearer_token, hash_token
@@ -372,6 +374,11 @@ def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
     logging.getLogger("werkzeug").setLevel(logging.WARNING)  # our own request log replaces it
     app = create_app(args.data_dir)
+    httpd = make_server(args.host, args.port, app, threaded=True)
     log.info("data dir: %s", args.data_dir.resolve())
-    log.info("listening on http://%s:%d", args.host, args.port)
-    app.run(host=args.host, port=args.port, threaded=True)
+    log.info("listening on http://%s:%d", args.host, httpd.server_port)
+    try:
+        with contextlib.suppress(KeyboardInterrupt):
+            httpd.serve_forever()
+    finally:
+        httpd.server_close()

@@ -2,6 +2,7 @@
 on the same data directory, and everything a device reported must still be there."""
 
 import contextlib
+import re
 import subprocess
 import sys
 import time
@@ -11,41 +12,55 @@ import requests
 
 from ota import admin
 from ota.client import cli
-from tests.conftest import MODEL, REPO_ROOT, TENANT, bearer, content_for, unused_port
+from tests.conftest import MODEL, REPO_ROOT, TENANT, bearer, content_for
+
+_LISTENING_RE = re.compile(r"listening on http://127\.0\.0\.1:(\d+)")
 
 
 class ServerProcess:
-    def __init__(self, data_dir: Path, port: int) -> None:
+    def __init__(self, data_dir: Path, port: int = 0) -> None:
         self.data_dir = Path(data_dir)
-        self.url = f"http://127.0.0.1:{port}"
+        self.requested_port = port
         self.port = port
+        self.url = f"http://127.0.0.1:{port}"
         self.proc: subprocess.Popen | None = None
         self._stack = contextlib.ExitStack()
         self.log_path = self.data_dir.parent / "server-process.log"
 
     def start(self) -> None:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        offset = self.log_path.stat().st_size if self.log_path.exists() else 0
         log_fh = self._stack.enter_context(self.log_path.open("a", encoding="utf-8"))
         self.proc = subprocess.Popen(
-            [sys.executable, "-m", "ota.server", "--port", str(self.port), "--data-dir", str(self.data_dir)],
+            [sys.executable, "-m", "ota.server", "--port", str(self.requested_port), "--data-dir", str(self.data_dir)],
             cwd=REPO_ROOT,
             stdout=log_fh,
             stderr=subprocess.STDOUT,
         )
+        session = self._stack.enter_context(requests.Session())
+        session.trust_env = False
         deadline = time.monotonic() + 30
-        last_error = "no response"
+        last_error = "waiting for server listen log"
+        bound = self.requested_port != 0
         while time.monotonic() < deadline:
             if (code := self.proc.poll()) is not None:
                 self.stop()
                 output = self.log_path.read_text(encoding="utf-8", errors="replace").strip()
                 raise RuntimeError(f"server exited early with code {code}:\n{output}")
-            try:
-                resp = requests.get(f"{self.url}/healthz", timeout=1)
-                if resp.ok:
-                    return
-                last_error = f"HTTP {resp.status_code}: {resp.text[:200]}"
-            except requests.RequestException as exc:
-                last_error = f"{type(exc).__name__}: {exc}"
+            if not bound:
+                new_log = self.log_path.read_bytes()[offset:].decode("utf-8", errors="replace")
+                if match := _LISTENING_RE.search(new_log):
+                    self.port = int(match.group(1))
+                    self.url = f"http://127.0.0.1:{self.port}"
+                    bound = True
+            if bound:
+                try:
+                    resp = session.get(f"{self.url}/healthz", timeout=2)
+                    if resp.ok:
+                        return
+                    last_error = f"HTTP {resp.status_code}: {resp.text[:200]}"
+                except requests.RequestException as exc:
+                    last_error = f"{type(exc).__name__}: {exc}"
             time.sleep(0.1)
         self.stop()
         output = self.log_path.read_text(encoding="utf-8", errors="replace").strip()
@@ -67,7 +82,7 @@ class ServerProcess:
 
 def test_everything_survives_a_server_restart(tmp_path, keys):
     data_dir = tmp_path / "var"
-    server = ServerProcess(data_dir, unused_port())
+    server = ServerProcess(data_dir)
     server.start()
     try:
         source = tmp_path / "app.txt"
