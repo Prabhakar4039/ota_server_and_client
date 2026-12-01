@@ -24,11 +24,12 @@ import contextlib
 import hmac
 import logging
 import os
+import socketserver
 from pathlib import Path
 
 from flask import Flask, Response, g, jsonify, request, send_file
 from werkzeug.exceptions import HTTPException
-from werkzeug.serving import make_server
+from werkzeug.serving import ThreadedWSGIServer
 
 from ota.fileutil import sha256_file
 from ota.server.auth import bearer_token, hash_token
@@ -359,6 +360,23 @@ def create_app(data_dir: Path) -> Flask:
     return app
 
 
+class _LoopbackThreadedServer(ThreadedWSGIServer):
+    """ThreadedWSGIServer without the reverse-DNS lookup on bind.
+
+    HTTPServer.server_bind() resolves the bind address with socket.getfqdn(). On macOS 15+
+    that reverse lookup of loopback addresses can hang for 30+ seconds at the OS resolver
+    layer (actions/setup-python#1223), stalling startup so long that the persistence test's
+    server process never gets ready. The name is only used for the WSGI SERVER_NAME
+    variable, so the bind address itself is fine.
+    """
+
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m ota.server", description="Run the OTA server.")
     parser.add_argument("--host", default="127.0.0.1", help="interface to bind (default: 127.0.0.1)")
@@ -374,7 +392,7 @@ def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
     logging.getLogger("werkzeug").setLevel(logging.WARNING)  # our own request log replaces it
     app = create_app(args.data_dir)
-    httpd = make_server(args.host, args.port, app, threaded=True)
+    httpd = _LoopbackThreadedServer(args.host, args.port, app)
     log.info("data dir: %s", args.data_dir.resolve())
     log.info("listening on http://%s:%d", args.host, httpd.server_port)
     try:
